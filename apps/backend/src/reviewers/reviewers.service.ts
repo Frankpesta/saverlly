@@ -11,7 +11,10 @@ import { hashToken } from '../common/crypto/token-hash.util';
 import { generateSubId } from '../common/crypto/sub-id.util';
 import { serializable } from '../common/prisma/serializable.util';
 import { CreateReviewerDto, RedeemReviewerDto } from './reviewer.dto';
-import { CreateCouponTestEventDto } from '../public-api/dto/create-coupon-test-event.dto';
+import {
+  CreateCouponTestEventDto,
+  SAVINGS_RESULTS,
+} from '../public-api/dto/create-coupon-test-event.dto';
 
 @Injectable()
 export class ReviewersService {
@@ -143,7 +146,7 @@ export class ReviewersService {
     return session;
   }
   async recordEvent(sessionId: string, dto: CreateCouponTestEventDto) {
-    if (dto.result === 'applied' && dto.discountAmount === undefined)
+    if (SAVINGS_RESULTS.includes(dto.result) && dto.discountAmount === undefined)
       throw new BadRequestException('discountAmount is required');
     if (
       !(await this.prisma.merchant.findUnique({
@@ -167,7 +170,8 @@ export class ReviewersService {
         sessionId,
         eventId,
         payload,
-        discountAmount: dto.result === 'applied' ? dto.discountAmount : 0,
+        // Only a placed order counts toward the reviewer's lifetime savings, as for devices.
+        discountAmount: dto.result === 'purchased' ? dto.discountAmount : 0,
       },
     });
     const stored = event.payload as Record<string, unknown>;

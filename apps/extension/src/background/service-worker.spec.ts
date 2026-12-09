@@ -113,6 +113,7 @@ import { queueCouponTestEvent as reportCouponTestEvent } from "../lib/event-queu
 import { runAttribution } from "../lib/attribution";
 import {
   getCachedMerchant,
+  getDeviceToken,
   getPersistedTabState,
   isDormant,
   peekPendingApply,
@@ -1409,5 +1410,160 @@ it("ends a running checkout with checkout_changed when the page reloads, so the 
       isFinal: true,
       failureReason: "checkout_changed",
     }),
+  });
+});
+
+describe("lifetime savings wait for the order to be placed", () => {
+  let local: Record<string, unknown>;
+  const localMock = chromeMock.storage.local as unknown as {
+    get: jest.Mock;
+    set: jest.Mock;
+    remove: jest.Mock;
+  };
+  const sender = { tab: { id: 950 } } as chrome.runtime.MessageSender;
+  const finalResult = (extra: object) =>
+    sendMessage(
+      {
+        type: "COUPON_APPLY_RESULT",
+        merchantId: "m1",
+        couponId: "c1",
+        code: "SAVE10",
+        result: "applied",
+        isFinal: true,
+        discountAmount: 10,
+        incrementalSavings: 10,
+        originalCode: null,
+        ...extra,
+      },
+      sender,
+    );
+  const visit = async (url: string) => {
+    await registeredOnCommitted({
+      tabId: 950,
+      frameId: 0,
+      url,
+      transitionType: "link",
+      transitionQualifiers: [],
+    });
+    await flush();
+  };
+  const purchases = () =>
+    mockReportCouponTestEvent.mock.calls
+      .map(([payload]) => payload)
+      .filter((payload) => payload.result === "purchased");
+
+  beforeEach(() => {
+    local = {};
+    localMock.get.mockImplementation(async (key: string | null) =>
+      key === null ? { ...local } : key in local ? { [key]: local[key] } : {},
+    );
+    localMock.set = jest.fn(async (items: object) => Object.assign(local, items));
+    localMock.remove = jest.fn(async (keys: string | string[]) => {
+      for (const key of [keys].flat()) delete local[key];
+    });
+    jest.mocked(getDeviceToken).mockResolvedValue("device-a");
+    mockIsDormant.mockReset().mockResolvedValue(false);
+    jest.mocked(peekPendingApply).mockReset().mockResolvedValue(null);
+    mockGetPersistedTabState.mockReset().mockResolvedValue({
+      merchantId: "m1",
+      merchantName: "Store",
+      coupons: merchant.coupons,
+      suppressedStepdown: false,
+      applyProgress: null,
+      applyResult: null,
+    });
+    // Only shop.example.com is a known store here.
+    mockGetCachedMerchant.mockImplementation(async (domain) => ({
+      merchant: domain === "shop.example.com" ? merchant : null,
+      fetchedAt: Date.now(),
+    }));
+    mockReportCouponTestEvent.mockReset().mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    localMock.get.mockReset().mockResolvedValue({});
+    mockGetCachedMerchant.mockReset().mockResolvedValue({ merchant, fetchedAt: Date.now() });
+  });
+
+  it("counts an applied code only once the store's order-confirmation page is reached, and only once", async () => {
+    await finalResult({ incrementalSavings: 7 });
+    expect(purchases()).toEqual([]);
+
+    await visit("https://shop.example.com/checkouts/c/abc123/thank-you");
+    expect(purchases()).toEqual([
+      expect.objectContaining({
+        merchantId: "m1",
+        couponId: "c1",
+        result: "purchased",
+        discountAmount: 7,
+        eventId: expect.any(String),
+      }),
+    ]);
+
+    await visit("https://shop.example.com/checkouts/c/abc123/thank-you");
+    expect(purchases()).toHaveLength(1);
+  });
+
+  it("counts nothing when the shopper leaves without placing the order", async () => {
+    await finalResult({});
+    await visit("https://shop.example.com/products/shoes");
+    await visit("https://other-store.example.org/checkout/order-received/12");
+    expect(purchases()).toEqual([]);
+  });
+
+  it("forgets the code when a later run ends with none of ours in the cart", async () => {
+    await finalResult({});
+    await finalResult({ result: "failed", couponId: null, code: null, originalCode: null });
+    await visit("https://shop.example.com/checkout/order-received/12/");
+    expect(purchases()).toEqual([]);
+  });
+
+  it("keeps the full discount when a rerun starts on our own earlier code", async () => {
+    await finalResult({});
+    // A reload reran the comparison: SAVE10 was already in the cart and nothing beat it.
+    await finalResult({ result: "failed", couponId: null, code: null, originalCode: "save10" });
+    await visit("https://shop.example.com/checkout/order-received/12/");
+    expect(purchases()).toEqual([
+      expect.objectContaining({ result: "purchased", discountAmount: 10 }),
+    ]);
+  });
+
+  it("credits a rerun's better code with the whole discount over the bare cart, not just the gain", async () => {
+    await finalResult({});
+    await finalResult({
+      couponId: "c2",
+      code: "SAVE15",
+      discountAmount: 15,
+      incrementalSavings: 5,
+      originalCode: "SAVE10",
+    });
+    await visit("https://shop.example.com/checkout/onepage/success/");
+    expect(purchases()).toEqual([
+      expect.objectContaining({ couponId: "c2", discountAmount: 15 }),
+    ]);
+  });
+
+  it("credits only the gain over a code the shopper brought themselves", async () => {
+    await finalResult({ discountAmount: 15, incrementalSavings: 5, originalCode: "MYCODE" });
+    await visit("https://shop.example.com/order-confirmation");
+    expect(purchases()).toEqual([
+      expect.objectContaining({ discountAmount: 5 }),
+    ]);
+  });
+
+  it("does not count an order placed under another identity", async () => {
+    await finalResult({});
+    jest.mocked(getDeviceToken).mockResolvedValue("device-b");
+    await visit("https://shop.example.com/thank_you");
+    expect(purchases()).toEqual([]);
+  });
+
+  it("does not count a code applied more than a day before the order", async () => {
+    const now = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+    await finalResult({});
+    clock.mockReturnValue(now + 25 * 60 * 60 * 1000);
+    await visit("https://shop.example.com/thank_you");
+    clock.mockRestore();
+    expect(purchases()).toEqual([]);
   });
 });

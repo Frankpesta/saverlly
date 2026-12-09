@@ -32,6 +32,16 @@ import type {
 import { STORE_SETUP_OVERLAY_CLOSE } from "../lib/messages";
 import { connectToAgentAndReceiveToken } from "../lib/native-messaging";
 import {
+  clearAllPendingSavings,
+  clearPendingSavings,
+  hasPendingSavings,
+  isOrderConfirmationUrl,
+  peekPendingSavings,
+  sameCode,
+  setPendingSavings,
+  takePendingSavings,
+} from "../lib/pending-savings";
+import {
   checkStepDown,
   isAffiliateLanding,
   overrideStandDown,
@@ -152,17 +162,11 @@ function clearTabState(tabId: number): void {
     .catch(() => {});
 }
 
-chrome.runtime.onInstalled.addListener((details) => {
+// No tab is opened on install: the agent's force-install reinstalls count as "install" too, so a
+// disclosure tab kept popping up on kiosks. The affiliate disclosure lives in the popup's
+// settings menu (Legal) instead, and in the Web Store listing / agent installer before install.
+chrome.runtime.onInstalled.addListener(() => {
   void initialize();
-  // Chrome Web Store policy requires affiliate-program use to be disclosed in the product's
-  // UI, not just the store listing -- opening this on first install (not on every update) is
-  // the earliest point an extension itself can show anything, since nothing in its own UI can
-  // render before the user has actually installed it.
-  if (details.reason === "install") {
-    void chrome.tabs.create({
-      url: "https://saverlly.com/affiliate-disclosure/",
-    });
-  }
 });
 
 chrome.runtime.onStartup.addListener(() => {
@@ -208,6 +212,8 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
       clearTabState(tabId);
       void takePendingApply(tabId);
     }
+    // Nor count one identity's applied code as the other's order.
+    void clearAllPendingSavings().catch(() => {});
   }
   if (area !== "local" || !changes.dormant) return;
   const dormant = changes.dormant.newValue === true;
@@ -344,6 +350,8 @@ async function handleTopFrameNavigation(
   if (details.frameId !== 0) return;
   // Leaving the store's site ends setup on this tab; on it, setup carries on across pages.
   const settingUp = !!(await activeStoreSetupTab(details.tabId, details.url));
+  // Single-page checkouts reach their confirmation by a route change, so both kinds count.
+  if (!settingUp) void recordOrderPlaced(details.url).catch(() => {});
 
   if (!sameDocument) {
     const qualifiers = details.transitionQualifiers ?? [];
@@ -407,6 +415,47 @@ async function handleTopFrameNavigation(
   if (await isDormant()) return;
 
   await detectTab(details.tabId, details.url);
+}
+
+// What a final result leaves of Saverlly's in the cart, held until the order is placed.
+async function holdSavingsUntilOrder(
+  message: CouponApplyResultMessage,
+): Promise<void> {
+  if (message.result !== "applied" && message.result !== "failed") return; // cart untouched
+  const pending = await peekPendingSavings(message.merchantId);
+  // A run that started on our own earlier code (a reload, a second run) measured only what it
+  // added on top of it; the whole discount against the bare cart is still ours.
+  const startedOnOurs = !!pending && sameCode(message.originalCode, pending.code);
+  if (message.result === "failed") {
+    // Nothing better: the run put back whatever code it started with. Ours stays due only if
+    // that was ours; otherwise none of our codes is left in the cart.
+    if (!startedOnOurs) await clearPendingSavings(message.merchantId);
+    return;
+  }
+  const amount = startedOnOurs
+    ? message.discountAmount
+    : (message.incrementalSavings ?? message.discountAmount);
+  if (message.code && typeof amount === "number" && amount > 0)
+    await setPendingSavings(message.merchantId, message.code, amount, message.couponId ?? undefined);
+  else await clearPendingSavings(message.merchantId);
+}
+
+// The shopper reached a store's order-confirmation page: the savings of the code Saverlly left
+// applied there are now real, and only now are they counted toward lifetime savings.
+async function recordOrderPlaced(url: string): Promise<void> {
+  // Cheap checks first, so ordinary browsing never costs a merchant lookup.
+  if (!isOrderConfirmationUrl(url) || !(await hasPendingSavings())) return;
+  const merchant = await resolveMerchant(new URL(url).hostname);
+  if (!merchant) return;
+  const pending = await takePendingSavings(merchant.id);
+  if (!pending) return;
+  await reportCouponTestEvent({
+    eventId: pending.eventId,
+    merchantId: pending.merchantId,
+    couponId: pending.couponId,
+    result: "purchased",
+    discountAmount: pending.amount,
+  });
 }
 
 function interruptedResult(merchantId: string): CouponApplyResultMessage {
@@ -1111,6 +1160,9 @@ async function handleMessage(
       // applied savings; otherwise testing three valid codes triples lifetime savings.
       // Checkout completion must not depend on the reporting server being reachable.
       if (message.isFinal) {
+        // Even the final code is not savings yet: the shopper may still leave the cart. Its
+        // amount waits for the order-confirmation page (recordOrderPlaced).
+        await holdSavingsUntilOrder(message).catch(() => {});
         await patchTabState(sender, { applyResult: message });
         chrome.runtime
           .sendMessage({

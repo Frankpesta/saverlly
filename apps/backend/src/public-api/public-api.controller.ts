@@ -90,7 +90,7 @@ export class PublicApiController {
   @Get('devices/me/savings')
   @ApiOperation({
     summary:
-      "Lifetime savings total for this device. Sum of confirmed discounts across every 'applied' event",
+      "Lifetime savings total for this device. Sum of confirmed discounts across every 'purchased' event (orders placed with a code Saverlly applied)",
   })
   @ApiResponse({
     status: 200,

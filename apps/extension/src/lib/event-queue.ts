@@ -29,7 +29,8 @@ export function flushCouponEvents(): Promise<void> {
       try {
         await reportCouponTestEvent(entry.payload);
         await chrome.storage.local.remove(key);
-        if (entry.payload.result === "applied")
+        // Lifetime savings count placed orders only.
+        if (entry.payload.result === "purchased")
           void chrome.runtime
             .sendMessage({ type: "SAVINGS_UPDATED" })
             .catch(() => {});

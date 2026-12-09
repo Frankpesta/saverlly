@@ -14,7 +14,11 @@ export const COUPON_TEST_RESULTS = [
   'failed',
   'suppressed_stepdown',
   'no_coupons_available',
+  'purchased',
 ] as const;
+
+/** Results that carry a confirmed discount amount. */
+export const SAVINGS_RESULTS: readonly string[] = ['applied', 'purchased'];
 
 export class CreateCouponTestEventDto {
   @ApiPropertyOptional({
@@ -49,7 +53,7 @@ export class CreateCouponTestEventDto {
 
   @ApiPropertyOptional({
     description:
-      'Confirmed cart-total delta for an "applied" result. Ignored for any other result',
+      'Confirmed cart-total delta for an "applied" or "purchased" result. Ignored for any other result',
   })
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })

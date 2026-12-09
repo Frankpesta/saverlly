@@ -33,6 +33,8 @@ export const COUPON_TEST_RESULTS = [
   "failed",
   "suppressed_stepdown",
   "no_coupons_available",
+  // The shopper placed the order a final "applied" code was on. Only these count as savings.
+  "purchased",
 ] as const;
 
 export type CouponTestResult = (typeof COUPON_TEST_RESULTS)[number];
