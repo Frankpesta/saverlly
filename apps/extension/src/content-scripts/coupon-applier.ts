@@ -63,6 +63,7 @@ import type {
       isFinal: true,
       testedCount: testedCodes.length,
       comparisonComplete,
+      originalCode,
       ...extra,
     });
 

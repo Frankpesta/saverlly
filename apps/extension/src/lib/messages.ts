@@ -43,6 +43,9 @@ export interface CouponApplyResultMessage {
   discountAmount?: number;
   /** Newly saved by this run, excluding a discount already present at its start. */
   incrementalSavings?: number;
+  /** Final results only: the code already in the cart when the run started, if any. Tells the
+   *  worker whether that discount was Saverlly's own, still awaiting the order (pending-savings). */
+  originalCode?: string | null;
   originalTotal?: number;
   newTotal?: number;
 }

@@ -219,10 +219,15 @@ describe('Temporary reviewer access', () => {
       eventId: randomUUID(),
       merchantId: merchant.id,
       couponId: coupon.id,
-      result: 'applied',
-      isFinal: true,
+      result: 'purchased',
       discountAmount: 5,
     };
+    // An applied code alone is not savings, for reviewers as for devices.
+    await request(api)
+      .post('/reviewer-public/coupon-test-events')
+      .auth(token, { type: 'bearer' })
+      .send({ ...event, eventId: randomUUID(), result: 'applied', isFinal: true })
+      .expect(201);
     for (let i = 0; i < 2; i++)
       await request(api)
         .post('/reviewer-public/coupon-test-events')

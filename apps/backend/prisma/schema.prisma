@@ -431,8 +431,8 @@ model CouponTestEvent {
   coupon         Coupon?  @relation(fields: [couponId], references: [id])
   merchantId     String
   merchant       Merchant @relation(fields: [merchantId], references: [id])
-  result         String // "applied" | "failed" | "suppressed_stepdown" | "no_coupons_available"
-  discountAmount Decimal? @db.Decimal(10, 2) // only set when result = "applied", actual cart-total delta the extension confirmed, used for lifetime-savings totals
+  result         String // "valid" | "applied" | "failed" | "suppressed_stepdown" | "no_coupons_available" | "purchased"
+  discountAmount Decimal? @db.Decimal(10, 2) // only set when result = "applied" or "purchased": the cart-total delta the extension confirmed. Lifetime savings sum "purchased" rows only (an order was placed)
   createdAt      DateTime @default(now())
 
   @@index([deviceId])

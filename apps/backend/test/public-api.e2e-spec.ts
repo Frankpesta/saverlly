@@ -42,7 +42,7 @@ describe('Public device-facing API (e2e)', () => {
       eventId,
       merchantId: merchant.id,
       couponId: coupon.id,
-      result: 'applied',
+      result: 'purchased',
       discountAmount: 12,
     };
     await Promise.all(
@@ -57,10 +57,11 @@ describe('Public device-facing API (e2e)', () => {
     expect(
       await testPrisma.couponTestEvent.count({ where: { id: eventId } }),
     ).toBe(1);
+    // The trial and the final pick already counted the code's success; the order adds nothing.
     expect(
       (await testPrisma.coupon.findUniqueOrThrow({ where: { id: coupon.id } }))
         .successCount,
-    ).toBe(1);
+    ).toBe(coupon.successCount);
     const savings = await request(app.getHttpServer())
       .get('/public/devices/me/savings')
       .set('Authorization', `Bearer ${rawToken}`)
@@ -68,15 +69,22 @@ describe('Public device-facing API (e2e)', () => {
     expect(savings.body.lifetimeSaved).toBe(12);
   });
 
-  it('records successful trials without savings and counts the final winner only once', async () => {
+  it('requires a discount amount for a placed order', async () => {
+    const { rawToken } = await seedDeviceToken();
+    const merchant = await seedMerchant();
+    await request(app.getHttpServer())
+      .post('/public/coupon-test-events')
+      .set('Authorization', `Bearer ${rawToken}`)
+      .send({ merchantId: merchant.id, result: 'purchased' })
+      .expect(400);
+  });
+
+  it('counts savings only once the order is placed, not when the code is applied', async () => {
     const { rawToken } = await seedDeviceToken();
     const merchant = await seedMerchant();
     const coupon = await seedCoupon(merchant.id);
-    for (const payload of [
-      { result: 'valid', isFinal: false },
-      { result: 'applied', isFinal: true, discountAmount: 8 },
-    ])
-      await request(app.getHttpServer())
+    const report = (payload: object) =>
+      request(app.getHttpServer())
         .post('/public/coupon-test-events')
         .set('Authorization', `Bearer ${rawToken}`)
         .send({
@@ -86,15 +94,25 @@ describe('Public device-facing API (e2e)', () => {
           couponId: coupon.id,
         })
         .expect(201);
+    const lifetime = async () =>
+      (
+        await request(app.getHttpServer())
+          .get('/public/devices/me/savings')
+          .set('Authorization', `Bearer ${rawToken}`)
+          .expect(200)
+      ).body.lifetimeSaved;
+
+    await report({ result: 'valid', isFinal: false });
+    await report({ result: 'applied', isFinal: true, discountAmount: 8 });
     expect(
       (await testPrisma.coupon.findUniqueOrThrow({ where: { id: coupon.id } }))
         .successCount,
     ).toBe(1);
-    const savings = await request(app.getHttpServer())
-      .get('/public/devices/me/savings')
-      .set('Authorization', `Bearer ${rawToken}`)
-      .expect(200);
-    expect(savings.body.lifetimeSaved).toBe(8);
+    // Applied, but the shopper has not bought anything yet.
+    expect(await lifetime()).toBe(0);
+
+    await report({ result: 'purchased', discountAmount: 8 });
+    expect(await lifetime()).toBe(8);
   });
 
   it('keeps a scraped code offered for another 20 days when a checkout accepts it', async () => {
@@ -367,8 +385,7 @@ describe('Public device-facing API (e2e)', () => {
         .send({
           merchantId: merchant.id,
           couponId: coupon.id,
-          result: 'applied',
-          isFinal: true,
+          result: 'purchased',
           discountAmount,
         })
         .expect(201);
@@ -380,7 +397,7 @@ describe('Public device-facing API (e2e)', () => {
     expect(savings.body.lifetimeSaved).toBe(14);
   });
 
-  it('returns 0 lifetime savings for a device with no applied events', async () => {
+  it('returns 0 lifetime savings for a device with no placed orders', async () => {
     const { rawToken } = await seedDeviceToken();
 
     const res = await request(app.getHttpServer())
@@ -397,7 +414,7 @@ describe('Public device-facing API (e2e)', () => {
       .expect(401);
   });
 
-  it('sums discountAmount across applied events, ignoring failed/suppressed events and other devices', async () => {
+  it('sums discountAmount across placed orders, ignoring applied-only codes, failed events and other devices', async () => {
     const { rawToken } = await seedDeviceToken();
     const { rawToken: otherDeviceToken } = await seedDeviceToken();
     const merchant = await seedMerchant();
@@ -415,10 +432,11 @@ describe('Public device-facing API (e2e)', () => {
         })
         .expect(201);
 
-    await record(rawToken, 'applied', 10);
-    await record(rawToken, 'applied', 6.5);
+    await record(rawToken, 'purchased', 10);
+    await record(rawToken, 'purchased', 6.5);
+    await record(rawToken, 'applied', 40); // applied but never bought
     await record(rawToken, 'failed');
-    await record(otherDeviceToken, 'applied', 100); // must not count toward the first device's total
+    await record(otherDeviceToken, 'purchased', 100); // must not count toward the first device's total
 
     const res = await request(app.getHttpServer())
       .get('/public/devices/me/savings')
@@ -440,7 +458,7 @@ describe('Public device-facing API (e2e)', () => {
         .send({
           merchantId: merchant.id,
           couponId: coupon.id,
-          result: 'applied',
+          result: 'purchased',
           discountAmount,
         })
         .expect(201);

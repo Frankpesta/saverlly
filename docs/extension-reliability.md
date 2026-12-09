@@ -31,11 +31,16 @@ trial does not automatically discard an earlier confirmed winner. Results and pr
 run IDs and are serialized per tab so stale updates cannot overwrite a completed run.
 
 Expired coupons are filtered server-side. Apply fetches fresh merchant/coupon data. Successful
-trials are reported as `valid`, without savings; the final `applied` event carries the saving.
+trials are reported as `valid`, without savings; the final `applied` event records the code
+left in the cart, still without counting as savings. Its amount is held on the device, per
+store, for up to 24 hours, and is reported as a `purchased` event only when the shopper
+reaches that store's order-confirmation page (a thank-you, order-received, order-confirmation
+or checkout-success address). Lifetime savings sum `purchased` events only, so a cart that is
+abandoned after a code is applied saves nothing.
 Events are persisted locally with stable UUIDs, retried after outages, and bound to the
 original device token. The API creates the event and updates counters in one transaction;
 duplicate UUID submissions do not double-count. The popup refreshes lifetime savings after
-the server accepts a queued final event.
+the server accepts a queued `purchased` event.
 
 ## Attribution decision
 
@@ -81,7 +86,9 @@ The local build now resets rejected controlled inputs before retrying, observes 
 Apply-button busy transitions between polls, and does not let a reused rejection override
 a later settled price reduction. It snapshots response indicators after input edits and
 before submission. Existing shopper discounts are restored when comparison cannot improve
-them, and lifetime savings records only the incremental reduction from the starting cart.
+them, and lifetime savings records only the incremental reduction from the starting cart
+(the whole reduction when the discount already present was Saverlly's own, still awaiting
+the order).
 
 Live Chrome verification confirmed Allbirds completed comparison and retained its discount
 without recounting savings. Cure Mushrooms exposed a separate recipe problem: ineligible

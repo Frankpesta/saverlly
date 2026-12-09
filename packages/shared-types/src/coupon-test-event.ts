@@ -8,7 +8,7 @@ export interface CreateCouponTestEventPayload {
   merchantId: string;
   couponId?: string;
   result: CouponTestResult;
-  /** Confirmed cart-total delta for an "applied" result. Ignored for any other result. */
+  /** Confirmed cart-total delta for an "applied" or "purchased" result. Ignored otherwise. */
   discountAmount?: number;
 }
 

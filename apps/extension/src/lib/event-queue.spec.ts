@@ -9,6 +9,7 @@ const sendMessage = jest.fn().mockResolvedValue(undefined);
 beforeEach(() => {
   stored = {};
   report.mockReset();
+  sendMessage.mockClear();
   (getDeviceToken as jest.Mock).mockResolvedValue("device-a");
   (globalThis as unknown as { chrome: unknown }).chrome = {
     storage: {
@@ -31,7 +32,7 @@ it("persists outages and retries the same event ID after recovery", async () => 
   );
   await queueCouponTestEvent({
     merchantId: "m1",
-    result: "applied",
+    result: "purchased",
     discountAmount: 10,
   });
   await flushCouponEvents();
@@ -50,4 +51,11 @@ it("does not attribute one device’s queued savings to a replacement device tok
   };
   await flushCouponEvents();
   expect(report).not.toHaveBeenCalled();
+});
+it("refreshes lifetime savings only for a placed order, not an applied code", async () => {
+  report.mockResolvedValue(undefined);
+  await queueCouponTestEvent({ merchantId: "m1", result: "applied", discountAmount: 10 });
+  await flushCouponEvents();
+  expect(report).toHaveBeenCalled();
+  expect(sendMessage).not.toHaveBeenCalledWith({ type: "SAVINGS_UPDATED" });
 });

@@ -12,7 +12,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ActiveAnnouncementDto } from './dto/active-announcement.dto';
 import { ActivePromotionDto } from './dto/active-promotion.dto';
 import { AttributionAttemptDto } from './dto/attribution-attempt.dto';
-import { CreateCouponTestEventDto } from './dto/create-coupon-test-event.dto';
+import {
+  CreateCouponTestEventDto,
+  SAVINGS_RESULTS,
+} from './dto/create-coupon-test-event.dto';
 import { DeviceStatusDto } from './dto/device-status.dto';
 import { LifetimeSavingsDto } from './dto/lifetime-savings.dto';
 
@@ -37,7 +40,9 @@ export class PublicApiService {
 
   async getLifetimeSavings(deviceId: string): Promise<LifetimeSavingsDto> {
     const result = await this.prisma.couponTestEvent.aggregate({
-      where: { deviceId, result: 'applied' },
+      // Applying a code is not saving money: only an order placed with it is. Older
+      // extensions report applied codes too, and those never reach this total.
+      where: { deviceId, result: 'purchased' },
       _sum: { discountAmount: true },
     });
 
@@ -187,9 +192,10 @@ export class PublicApiService {
   }
 
   async recordCouponTestEvent(deviceId: string, dto: CreateCouponTestEventDto) {
-    if (dto.result === 'applied' && typeof dto.discountAmount !== 'number') {
+    const carriesSavings = SAVINGS_RESULTS.includes(dto.result);
+    if (carriesSavings && typeof dto.discountAmount !== 'number') {
       throw new BadRequestException(
-        'discountAmount is required when result is "applied"',
+        `discountAmount is required when result is "${dto.result}"`,
       );
     }
 
@@ -213,8 +219,7 @@ export class PublicApiService {
             merchantId: dto.merchantId,
             couponId: dto.couponId,
             result: dto.result,
-            discountAmount:
-              dto.result === 'applied' ? dto.discountAmount : undefined,
+            discountAmount: carriesSavings ? dto.discountAmount : undefined,
           },
         });
         if (
@@ -273,7 +278,7 @@ export class PublicApiService {
           previous.couponId !== (dto.couponId ?? null) ||
           previous.result !== dto.result ||
           (previous.discountAmount?.toNumber() ?? null) !==
-            (dto.result === 'applied' ? dto.discountAmount : null)
+            (carriesSavings ? dto.discountAmount : null)
         )
           throw new BadRequestException(
             'eventId already belongs to a different event',
